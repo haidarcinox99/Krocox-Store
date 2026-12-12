@@ -93,6 +93,7 @@ function defaultState() {
   return {
     listFile: config.list.file,
     listTemplate: config.list.template,
+    catalog: null,
     done: { ...config.receipt.done },
     proses: { ...config.receipt.proses },
   };
@@ -309,6 +310,67 @@ async function handleUpdateList(matched, jid, msg, name) {
   );
 }
 
+async function handleAddItem(matched, jid, msg, name) {
+  const item = matched.rest.trim();
+  if (!item) {
+    await reply(jid, `Contoh: additem nama app 🍿`, msg, name);
+    return;
+  }
+  const catalog = ensureCatalog();
+  if (catalog.some((app) => normalize(app) === normalize(item))) {
+    await reply(jid, `*${item}* sudah ada di list 🍿`, msg, name);
+    return;
+  }
+  catalog.push(item);
+  saveState();
+  await reply(
+    jid,
+    `✅ *${item}* ditambahkan ke list (${catalog.length} app). Ketik *list* untuk melihat 🍿`,
+    msg,
+    name,
+  );
+}
+
+async function handleDeleteItem(matched, jid, msg, name) {
+  const item = normalize(matched.rest);
+  if (!item) {
+    await reply(jid, `Contoh: deleteitem nama app 🍿`, msg, name);
+    return;
+  }
+  const catalog = ensureCatalog();
+  const index = catalog.findIndex((app) => normalize(app) === item);
+  if (index === -1) {
+    await reply(jid, `*${matched.rest.trim()}* tidak ditemukan di list 🍿`, msg, name);
+    return;
+  }
+  const [removed] = catalog.splice(index, 1);
+  saveState();
+  await reply(jid, `✅ *${removed}* dihapus dari list (${catalog.length} app) 🍿`, msg, name);
+}
+
+async function handleRenameItem(matched, jid, msg, name) {
+  const parts = matched.rest.split('|');
+  const oldItem = normalize(parts[0] || '');
+  const newItem = (parts[1] || '').trim();
+  if (!oldItem || !newItem) {
+    await reply(jid, `Contoh: renameitem nama lama | nama baru 🍿`, msg, name);
+    return;
+  }
+  const catalog = ensureCatalog();
+  const index = catalog.findIndex((app) => normalize(app) === oldItem);
+  if (index === -1) {
+    await reply(jid, `*${parts[0].trim()}* tidak ditemukan di list 🍿`, msg, name);
+    return;
+  }
+  if (catalog.some((app, i) => i !== index && normalize(app) === normalize(newItem))) {
+    await reply(jid, `*${newItem}* sudah ada di list 🍿`, msg, name);
+    return;
+  }
+  catalog[index] = newItem;
+  saveState();
+  await reply(jid, `✅ List diubah: *${newItem}* (${catalog.length} app) 🍿`, msg, name);
+}
+
 async function groupSubject(jid) {
   if (!jid.endsWith('@g.us')) return 'Chat Pribadi';
   try {
@@ -400,6 +462,9 @@ async function handleCommands(text, jid, msg, name) {
     [commands.resetList, handleResetList],
     [commands.setList, handleSetList],
     [commands.updateList, handleUpdateList],
+    [commands.addItem, handleAddItem],
+    [commands.deleteItem, handleDeleteItem],
+    [commands.renameItem, handleRenameItem],
     [commands.setDone, (matched, j, m, n) => handleSetTemplate(matched, 'done', j, m, n)],
     [commands.setProses, (matched, j, m, n) => handleSetTemplate(matched, 'proses', j, m, n)],
     [commands.done, (matched, j, m, n) => handleDone(matched, 'done', j, m, n)],
@@ -451,13 +516,24 @@ async function handleGroupToggle(text, jid, msg, name) {
   return true;
 }
 
-function getAppNames() {
-  return readListFile()
+function parseAppNames(text) {
+  return String(text)
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.startsWith(config.list.appPrefix))
     .map((line) => line.slice(config.list.appPrefix.length).trim())
     .filter(Boolean);
+}
+
+function ensureCatalog() {
+  if (!Array.isArray(state.catalog)) {
+    state.catalog = parseAppNames(readListFile());
+  }
+  return state.catalog;
+}
+
+function getAppNames() {
+  return Array.isArray(state.catalog) ? [...state.catalog] : parseAppNames(readListFile());
 }
 
 function matchesApp(value, app) {
