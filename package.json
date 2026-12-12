@@ -1,0 +1,14 @@
+{
+  "name": "haidar-store-bot",
+  "version": "1.0.0",
+  "description": "WhatsApp auto-reply bot untuk Haidar Store berbasis Baileys",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.1.1",
+    "qrcode": "^1.5.4"
+  }
+}

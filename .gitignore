@@ -1,0 +1,9 @@
+node_modules/
+auth_info/
+auth_info_backup_*/
+logs/
+*.log
+*.log.err
+qr.png
+bot-state.json
+.DS_Store
