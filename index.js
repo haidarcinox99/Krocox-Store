@@ -206,6 +206,7 @@ function addListUsage() {
     `Contoh: ${command} am | Harga AM 3.000, cek stok ke admin 🧸`,
     `Beberapa keyword: ${command} am, alight | jawaban`,
     `Dari file: ${command} am | file:C:/path/ke/file.txt`,
+    `Keyword pertama otomatis masuk katalog list 🍿`,
   ].join('\n');
 }
 
@@ -240,9 +241,15 @@ async function handleAddList(matched, jid, msg, name) {
   else customKeywords.push(entry);
   saveCustomKeywords();
 
+  const catalog = ensureCatalog();
+  if (!catalog.some((app) => normalize(app) === normalize(words[0]))) {
+    catalog.push(words[0]);
+  }
+  saveState();
+
   await reply(
     jid,
-    `✅ Keyword *${words.join(', ')}* tersimpan, {name}! Ketik *${words[0]}* untuk coba 🍿 KROCOX.STORE 🧸`,
+    `✅ Keyword *${words.join(', ')}* tersimpan dan masuk list, {name}! Ketik *${words[0]}* untuk keterangan 🍿 KROCOX.STORE 🧸`,
     msg,
     name,
   );
@@ -254,13 +261,18 @@ async function handleDeleteList(matched, jid, msg, name) {
     await reply(jid, `Contoh: deletelist am 🍿`, msg, name);
     return;
   }
+  const removedNames = new Set([word]);
   const before = customKeywords.length;
   for (let i = customKeywords.length - 1; i >= 0; i -= 1) {
     if (customKeywords[i].match.some((item) => normalize(item) === word)) {
+      removedNames.add(normalize(customKeywords[i].name || customKeywords[i].match[0] || ''));
       customKeywords.splice(i, 1);
     }
   }
   saveCustomKeywords();
+  const catalog = ensureCatalog().filter((app) => !removedNames.has(normalize(app)));
+  state.catalog = catalog;
+  saveState();
   await reply(jid, `✅ ${before - customKeywords.length} keyword dihapus 🍿`, msg, name);
 }
 
@@ -365,7 +377,19 @@ async function handleDeleteItem(matched, jid, msg, name) {
   }
   const [removed] = catalog.splice(index, 1);
   saveState();
-  await reply(jid, `✅ *${removed}* dihapus dari list (${catalog.length} app) 🍿`, msg, name);
+  const removedKey = normalize(removed);
+  for (let i = customKeywords.length - 1; i >= 0; i -= 1) {
+    if (customKeywords[i].match.some((item) => normalize(item) === removedKey)) {
+      customKeywords.splice(i, 1);
+    }
+  }
+  saveCustomKeywords();
+  await reply(
+    jid,
+    `✅ *${removed}* dihapus dari list dan keyword-nya (${catalog.length} app) 🍿`,
+    msg,
+    name,
+  );
 }
 
 async function handleRenameItem(matched, jid, msg, name) {
