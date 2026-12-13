@@ -95,7 +95,7 @@ function defaultState() {
   return {
     listFile: config.list.file,
     listTemplate: config.list.template,
-    listTemplateVersion: 2,
+    listTemplateVersion: 3,
     catalog: [],
     catalogVersion: 2,
     done: { ...config.receipt.done },
@@ -118,9 +118,9 @@ function loadState() {
       merged.catalogVersion = 2;
       catalogWiped = true;
     }
-    if (saved.listTemplateVersion !== 2) {
+    if (saved.listTemplateVersion !== 3) {
       merged.listTemplate = base.listTemplate;
-      merged.listTemplateVersion = 2;
+      merged.listTemplateVersion = 3;
       catalogWiped = true;
     }
     return merged;
