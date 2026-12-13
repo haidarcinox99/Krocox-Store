@@ -620,12 +620,12 @@ function greetingFor(date) {
 
 function renderList(senderName, groupName) {
   const date = new Date();
-  const apps = getAppNames();
+  const apps = [...getAppNames()].sort((a, b) => normalize(a).localeCompare(normalize(b)));
   const title = (readListFile().split('\n')[0] || config.storeName)
     .replace(/[「」]/g, '')
     .trim();
   const rendered = state.listTemplate
-    .replaceAll('@x', apps.join('\n'))
+    .replaceAll('@x', apps.map((app, index) => `${index + 1}. ${app}`).join('\n'))
     .replaceAll('@name', senderName)
     .replaceAll('@date', formatListDate(date))
     .replaceAll('@day', formatListDay(date))
