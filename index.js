@@ -560,6 +560,77 @@ async function handleGroupToggle(text, jid, msg, name) {
   return true;
 }
 
+async function handleKick(text, jid, msg, name) {
+  const value = normalize(text);
+  if (value !== 'kick' && !value.startsWith('kick@')) return false;
+
+  if (!jid.endsWith('@g.us')) {
+    await reply(jid, `Perintah kick hanya bisa dipakai di grup 🍿`, msg, name);
+    return true;
+  }
+
+  if (!(await isGroupAdmin(jid, msg))) {
+    await reply(jid, `Maaf {name}, hanya admin grup yang bisa kick anggota 🔒🍿`, msg, name);
+    return true;
+  }
+
+  let targetJid = '';
+  if (value.startsWith('kick@')) {
+    let digits = value.slice(5).replace(/\D/g, '');
+    if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+    if (digits.length < 9 || digits.length > 15) {
+      await reply(jid, `Contoh: kick@6281234567890 atau balas pesan anggota lalu kick 🍿`, msg, name);
+      return true;
+    }
+    targetJid = `${digits}@s.whatsapp.net`;
+  } else {
+    const info = msg.message?.extendedTextMessage?.contextInfo;
+    targetJid = info?.participant || info?.participantAlt || '';
+    if (!targetJid) {
+      await reply(jid, `Balas pesan anggota dulu, lalu kirim kick. Atau kick@6281234567890 🍿`, msg, name);
+      return true;
+    }
+  }
+
+  let metadata;
+  try {
+    metadata = await sock.groupMetadata(jid);
+  } catch {
+    await reply(jid, `Gagal membaca data grup. Coba lagi ya, {name} 🍿`, msg, name);
+    return true;
+  }
+
+  const targetKey = jidKey(targetJid);
+  const participant = metadata.participants.find((item) =>
+    [item.id, item.phoneNumber, item.lid].some((candidate) => jidKey(candidate) === targetKey),
+  );
+  if (!participant) {
+    await reply(jid, `Nomor @${targetKey} tidak ditemukan di grup 🍿`, msg, name);
+    return true;
+  }
+
+  const botKeys = [sock.authState.creds.me?.id, sock.authState.creds.me?.lid]
+    .map((candidate) => jidKey(candidate))
+    .filter(Boolean);
+  if (botKeys.includes(targetKey)) {
+    await reply(jid, `Tidak bisa mengeluarkan bot sendiri 🍿`, msg, name);
+    return true;
+  }
+
+  if (participant.admin) {
+    await reply(jid, `Maaf {name}, tidak bisa mengeluarkan admin grup 🔒🍿`, msg, name);
+    return true;
+  }
+
+  try {
+    await sock.groupParticipantsUpdate(jid, [participant.id], 'remove');
+    await reply(jid, `✅ @${targetKey} dikeluarkan dari grup 🍿`, msg, name);
+  } catch {
+    await reply(jid, `Gagal mengeluarkan anggota. Pastikan bot jadi admin grup ya, {name} 🍿`, msg, name);
+  }
+  return true;
+}
+
 function ensureCatalog() {
   if (!Array.isArray(state.catalog)) {
     state.catalog = [];
@@ -672,6 +743,7 @@ async function handleMessage(msg) {
   logEntry('in', jid, name, text);
 
   if (await handleGroupToggle(text, jid, msg, name)) return;
+  if (await handleKick(text, jid, msg, name)) return;
   if (await handleCommands(text, jid, msg, name)) return;
 
   if (matches(value, [config.list.keyword])) {
