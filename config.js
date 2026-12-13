@@ -5,13 +5,7 @@ export const config = {
   typingDelayMs: 700,
   minReplyIntervalMs: 1200,
 
-  keywords: [
-    {
-      name: 'alight motion',
-      match: ['am', 'alight motion', 'alight'],
-      replyFile: 'data/──〔 ALIGHT MOTION 〕──.txt',
-    },
-  ],
+  keywords: [],
 
   addList: {
     command: '.addlist',

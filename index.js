@@ -288,7 +288,9 @@ async function handleRenameList(matched, jid, msg, name) {
 async function handleResetList(matched, jid, msg, name) {
   customKeywords.length = 0;
   saveCustomKeywords();
-  await reply(jid, `✅ Semua keyword custom dihapus 🍿`, msg, name);
+  state.catalog = [];
+  saveState();
+  await reply(jid, `✅ Semua keyword dan isi list dihapus 🍿`, msg, name);
 }
 
 async function handleSetList(matched, jid, msg, name) {
