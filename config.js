@@ -91,7 +91,7 @@ export const config = {
   },
 
   autoReplyAll: {
-    enabled: true,
+    enabled: false,
     reply: `Halo {name}! Pesan kamu sudah masuk di {store} 🍿 Sabar ya, admin lagi cek stok & harga. Ketik *list* buat daftar app 🧸`,
   },
 

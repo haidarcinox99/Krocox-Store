@@ -73,6 +73,48 @@ function matchesKeyword(value, word) {
   return new RegExp(`\\b${escapeRegex(normalize(word))}\\b`, 'iu').test(value);
 }
 
+function levenshtein(a, b) {
+  const distances = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i += 1) distances[i][0] = i;
+  for (let j = 0; j <= b.length; j += 1) distances[0][j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      distances[i][j] = Math.min(
+        distances[i - 1][j] + 1,
+        distances[i][j - 1] + 1,
+        distances[i - 1][j - 1] + cost,
+      );
+    }
+  }
+  return distances[a.length][b.length];
+}
+
+function closestKeyword(value) {
+  const words = value.split(' ').filter(Boolean);
+  if (words.length !== 1) return null;
+  const word = words[0];
+  const candidates = new Set([
+    config.list.keyword,
+    ...getAppNames(),
+    ...config.keywords.flatMap((item) => item.match),
+    ...customKeywords.flatMap((item) => item.match),
+  ]);
+  let best = null;
+  let bestDistance = Infinity;
+  for (const candidate of candidates) {
+    const normalized = normalize(candidate);
+    if (!normalized || normalized === word) continue;
+    const distance = levenshtein(word, normalized);
+    if (distance < bestDistance || (distance === bestDistance && normalized < best)) {
+      best = normalized;
+      bestDistance = distance;
+    }
+  }
+  const maxDistance = word.length <= 4 ? 1 : 2;
+  return bestDistance <= maxDistance ? best : null;
+}
+
 function matchCommand(text, names) {
   for (const name of names) {
     const match = text.match(new RegExp(`^${escapeRegex(name)}(?:\\s+([\\s\\S]*))?$`, 'i'));
@@ -766,6 +808,12 @@ async function handleMessage(msg) {
   const app = getAppNames().find((item) => matchesApp(value, item));
   if (app) {
     await reply(jid, config.list.replyPerApp.replaceAll('{app}', app), msg, name);
+    return;
+  }
+
+  const suggestion = closestKeyword(value);
+  if (suggestion) {
+    await reply(jid, `Maksudmu *${suggestion}*? 🍿`, msg, name);
     return;
   }
 
