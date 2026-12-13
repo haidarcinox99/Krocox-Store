@@ -95,6 +95,7 @@ function defaultState() {
   return {
     listFile: config.list.file,
     listTemplate: config.list.template,
+    listTemplateVersion: 2,
     catalog: [],
     catalogVersion: 2,
     done: { ...config.receipt.done },
@@ -115,6 +116,11 @@ function loadState() {
     if (saved.catalogVersion !== 2) {
       merged.catalog = [];
       merged.catalogVersion = 2;
+      catalogWiped = true;
+    }
+    if (saved.listTemplateVersion !== 2) {
+      merged.listTemplate = base.listTemplate;
+      merged.listTemplateVersion = 2;
       catalogWiped = true;
     }
     return merged;
@@ -592,8 +598,8 @@ function renderList(senderName, groupName) {
   const title = (readListFile().split('\n')[0] || config.storeName)
     .replace(/[「」]/g, '')
     .trim();
-  return state.listTemplate
-    .replaceAll('@x', apps.map((app) => `${config.list.appPrefix} ${app}`).join('\n'))
+  const rendered = state.listTemplate
+    .replaceAll('@x', apps.join('\n'))
     .replaceAll('@name', senderName)
     .replaceAll('@date', formatListDate(date))
     .replaceAll('@day', formatListDay(date))
@@ -602,6 +608,7 @@ function renderList(senderName, groupName) {
     .replaceAll('@greeting', greetingFor(date))
     .replaceAll('@size', String(apps.length))
     .replaceAll('@time', formatListTime(date));
+  return rendered.trim() ? rendered : 'List masih kosong.';
 }
 
 function sleep(ms) {
