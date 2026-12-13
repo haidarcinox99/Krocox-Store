@@ -89,11 +89,14 @@ function readTextFile(file) {
   }
 }
 
+let catalogWiped = false;
+
 function defaultState() {
   return {
     listFile: config.list.file,
     listTemplate: config.list.template,
-    catalog: null,
+    catalog: [],
+    catalogVersion: 2,
     done: { ...config.receipt.done },
     proses: { ...config.receipt.proses },
   };
@@ -103,12 +106,18 @@ function loadState() {
   try {
     const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
     const base = defaultState();
-    return {
+    const merged = {
       ...base,
       ...saved,
       done: { ...base.done, ...saved.done },
       proses: { ...base.proses, ...saved.proses },
     };
+    if (saved.catalogVersion !== 2) {
+      merged.catalog = [];
+      merged.catalogVersion = 2;
+      catalogWiped = true;
+    }
+    return merged;
   } catch {
     return defaultState();
   }
@@ -119,6 +128,9 @@ const state = loadState();
 function saveState() {
   fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
 }
+
+if (catalogWiped) saveState();
+
 
 function readListFile() {
   return readTextFile(state.listFile);
@@ -516,24 +528,15 @@ async function handleGroupToggle(text, jid, msg, name) {
   return true;
 }
 
-function parseAppNames(text) {
-  return String(text)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith(config.list.appPrefix))
-    .map((line) => line.slice(config.list.appPrefix.length).trim())
-    .filter(Boolean);
-}
-
 function ensureCatalog() {
   if (!Array.isArray(state.catalog)) {
-    state.catalog = parseAppNames(readListFile());
+    state.catalog = [];
   }
   return state.catalog;
 }
 
 function getAppNames() {
-  return Array.isArray(state.catalog) ? [...state.catalog] : parseAppNames(readListFile());
+  return Array.isArray(state.catalog) ? [...state.catalog] : [];
 }
 
 function matchesApp(value, app) {
