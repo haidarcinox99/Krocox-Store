@@ -926,7 +926,7 @@ async function reply(jid, text, quoted, name, options = {}, storeName) {
 }
 
 async function handleMessage(msg) {
-  if (!sock || msg.key?.fromMe || !msg.message) return;
+  if (!sock || !msg.message) return;
 
   const jid = msg.key?.remoteJid;
   if (!jid || jid === 'status@broadcast') return;
@@ -934,6 +934,12 @@ async function handleMessage(msg) {
 
   const text = extractText(msg);
   if (!text) return;
+
+  if (msg.key?.fromMe) {
+    const ownerCommand =
+      normalize(text) === 'acc' || matchCommand(text, config.commands.setExpiry);
+    if (!ownerCommand || !isOwner(msg)) return;
+  }
 
   const senderName = msg.pushName || 'Pelanggan';
   const name = senderName.split(' ')[0];
