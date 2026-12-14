@@ -629,7 +629,7 @@ async function handleAcc(text, jid, msg, name) {
 }
 
 async function handleSetExpiry(text, jid, msg, name) {
-  const matched = matchCommand(text, config.commands.setExpiry);
+  const matched = matchCommand(text, config.commands.setDurasi);
   if (!matched) return false;
   if (!jid.endsWith('@g.us')) return false;
   if (!isOwner(msg)) return true;
@@ -644,7 +644,7 @@ async function handleSetExpiry(text, jid, msg, name) {
   }
   const days = Number.parseInt(rest, 10);
   if (!Number.isInteger(days) || days <= 0 || String(days) !== rest) {
-    await reply(jid, `Contoh: setexpiry 30 atau setexpiry off 🍿`, msg, name, {}, store.name);
+    await reply(jid, `Contoh: setdurasi 30 atau setdurasi off 🍿`, msg, name, {}, store.name);
     return true;
   }
   const now = Date.now();
@@ -937,7 +937,7 @@ async function handleMessage(msg) {
 
   if (msg.key?.fromMe) {
     const ownerCommand =
-      normalize(text) === 'acc' || matchCommand(text, config.commands.setExpiry);
+      normalize(text) === 'acc' || matchCommand(text, config.commands.setDurasi);
     if (!ownerCommand || !isOwner(msg)) return;
   }
 

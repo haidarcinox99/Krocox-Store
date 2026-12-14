@@ -25,7 +25,7 @@ export const config = {
     renameItem: ['.renameitem', 'renameitem'],
     setStore: ['.setstore', 'setstore'],
     setName: ['.setname', 'setname'],
-    setExpiry: ['.setexpiry', 'setexpiry'],
+    setDurasi: ['.setdurasi', 'setdurasi'],
     cekExpiry: ['.cekexpiry', 'cekexpiry'],
     setDone: ['.setdone', 'setdone'],
     setProses: ['.setproses', 'setproses'],
