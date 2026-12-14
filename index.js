@@ -136,6 +136,7 @@ let catalogWiped = false;
 function emptyStore() {
   return {
     active: false,
+    storeId: null,
     name: config.storeName,
     catalog: [],
     keywords: [],
@@ -153,6 +154,7 @@ function defaultState() {
   return {
     listFile: config.list.file,
     schemaVersion: 3,
+    nextStoreSeq: 1,
     defaultStore: { ...emptyStore(), active: true },
     groups: {},
   };
@@ -672,8 +674,13 @@ async function handleAcc(text, jid, msg, name) {
   if (!isOwner(msg)) return true;
   const store = ensureGroupStore(jid);
   store.active = true;
+  if (!store.storeId) {
+    const seq = Number.isInteger(state.nextStoreSeq) && state.nextStoreSeq > 0 ? state.nextStoreSeq : 1;
+    store.storeId = `KCX-${String(seq).padStart(3, '0')}`;
+    state.nextStoreSeq = seq + 1;
+  }
   saveState();
-  await reply(jid, `✅ Grup diaktifkan untuk *${store.name}*. Silakan atur list dan keyword-nya 🍿`, msg, name, {}, store.name);
+  await reply(jid, `✅ Grup diaktifkan (ID Toko: ${store.storeId}) untuk *${store.name}*. Silakan atur list dan keyword-nya 🍿`, msg, name, {}, store.name);
   return true;
 }
 
@@ -707,11 +714,18 @@ async function handleSetExpiry(text, jid, msg, name) {
 }
 
 async function handleIdGrup(text, jid, msg, name) {
-  if (normalize(text) !== 'idgrup') return false;
+  const command = normalize(text);
+  if (command !== 'idgrup' && command !== 'idgroup') return false;
   if (!jid.endsWith('@g.us')) return false;
-  if (!isOwner(msg)) return true;
+  if (!isOwner(msg) && !(await isGroupAdmin(jid, msg))) return true;
   const subject = await groupSubject(jid);
-  await reply(jid, `Nama grup: ${subject}\nJID: ${jid}`, msg, name);
+  const store = state.groups[jid];
+  await reply(
+    jid,
+    `Nama grup: ${subject}\nJID: ${jid}\nID Toko: ${store?.storeId || '- (belum aktif)'}`,
+    msg,
+    name,
+  );
   return true;
 }
 
@@ -1006,6 +1020,7 @@ async function handleMessage(msg) {
     const ownerCommand =
       normalize(text) === 'acc' ||
       normalize(text) === 'idgrup' ||
+      normalize(text) === 'idgroup' ||
       matchCommand(text, config.commands.setDurasi);
     if (!ownerCommand || !isOwner(msg)) return;
   }
