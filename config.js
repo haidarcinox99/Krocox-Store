@@ -1,5 +1,6 @@
 export const config = {
   storeName: 'KROCOX.STORE',
+  ownerNumbers: [],
 
   replyInGroups: true,
   typingDelayMs: 700,
@@ -22,6 +23,10 @@ export const config = {
     addItem: ['.additem', 'additem', 'tambahitem'],
     deleteItem: ['.deleteitem', 'deleteitem', 'hapusitem'],
     renameItem: ['.renameitem', 'renameitem'],
+    setStore: ['.setstore', 'setstore'],
+    setName: ['.setname', 'setname'],
+    setExpiry: ['.setexpiry', 'setexpiry'],
+    cekExpiry: ['.cekexpiry', 'cekexpiry'],
     setDone: ['.setdone', 'setdone'],
     setProses: ['.setproses', 'setproses'],
     done: ['done', 'd', 'selesai'],

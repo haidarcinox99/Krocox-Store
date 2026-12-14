@@ -27,9 +27,9 @@ let sock = null;
 let reconnectTimer = null;
 let isConnected = false;
 
-function format(text, name) {
+function format(text, name, storeName = config.storeName) {
   return String(text)
-    .replaceAll('{store}', config.storeName)
+    .replaceAll('{store}', storeName)
     .replaceAll('{name}', name || 'Pelanggan');
 }
 
@@ -90,15 +90,15 @@ function levenshtein(a, b) {
   return distances[a.length][b.length];
 }
 
-function closestKeyword(value) {
+function closestKeyword(value, store) {
   const words = value.split(' ').filter(Boolean);
   if (words.length !== 1) return null;
   const word = words[0];
   const candidates = new Set([
     config.list.keyword,
-    ...getAppNames(),
+    ...getAppNames(store),
     ...config.keywords.flatMap((item) => item.match),
-    ...customKeywords.flatMap((item) => item.match),
+    ...(store.keywords || []).flatMap((item) => item.match),
   ]);
   let best = null;
   let bestDistance = Infinity;
@@ -133,39 +133,51 @@ function readTextFile(file) {
 
 let catalogWiped = false;
 
+function emptyStore() {
+  return {
+    active: false,
+    name: config.storeName,
+    catalog: [],
+    keywords: [],
+    listTemplate: config.list.template,
+    done: { ...config.receipt.done },
+    proses: { ...config.receipt.proses },
+    expiresAt: null,
+    expiredNotified: false,
+    lastReminded: '',
+  };
+}
+
 function defaultState() {
   return {
     listFile: config.list.file,
-    listTemplate: config.list.template,
-    listTemplateVersion: 3,
-    catalog: [],
-    catalogVersion: 2,
-    done: { ...config.receipt.done },
-    proses: { ...config.receipt.proses },
+    schemaVersion: 3,
+    defaultStore: { ...emptyStore(), active: true },
+    groups: {},
   };
 }
 
 function loadState() {
   try {
     const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-    const base = defaultState();
-    const merged = {
-      ...base,
-      ...saved,
-      done: { ...base.done, ...saved.done },
-      proses: { ...base.proses, ...saved.proses },
+    if (saved.schemaVersion === 3 && saved.defaultStore && saved.groups) {
+      return { ...defaultState(), ...saved };
+    }
+    const migrated = defaultState();
+    migrated.listFile = saved.listFile || config.list.file;
+    migrated.defaultStore = {
+      ...emptyStore(),
+      active: true,
+      catalog: Array.isArray(saved.catalog) ? saved.catalog : [],
+      keywords: loadCustomKeywords(),
+      listTemplate: saved.listTemplate || config.list.template,
+      done: { ...config.receipt.done, ...saved.done },
+      proses: { ...config.receipt.proses, ...saved.proses },
     };
-    if (saved.catalogVersion !== 2) {
-      merged.catalog = [];
-      merged.catalogVersion = 2;
-      catalogWiped = true;
-    }
-    if (saved.listTemplateVersion !== 3) {
-      merged.listTemplate = base.listTemplate;
-      merged.listTemplateVersion = 3;
-      catalogWiped = true;
-    }
-    return merged;
+    migrated.groups =
+      saved.groups && typeof saved.groups === 'object' ? saved.groups : {};
+    catalogWiped = true;
+    return migrated;
   } catch {
     return defaultState();
   }
@@ -205,12 +217,6 @@ function ensureSeed(storagePath, seedPath) {
 ensureSeed(ADD_LIST_FILE, path.resolve('./custom-keywords.json'));
 ensureSeed(STATE_FILE, path.resolve('./bot-state.json'));
 
-const customKeywords = loadCustomKeywords();
-
-function saveCustomKeywords() {
-  fs.writeFileSync(ADD_LIST_FILE, JSON.stringify(customKeywords, null, 2), 'utf8');
-}
-
 function jidKey(jid) {
   return String(jid || '').split(':')[0].split('@')[0];
 }
@@ -239,6 +245,29 @@ async function isGroupAdmin(jid, msg) {
   }
 }
 
+function normalizePhone(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  return digits;
+}
+
+function isOwner(msg) {
+  const owners = new Set(
+    [...(config.ownerNumbers || []), process.env.OWNER_NUMBER || '']
+      .map((number) => normalizePhone(number))
+      .filter(Boolean),
+  );
+  if (!owners.size) return false;
+  return [msg.key?.participant, msg.key?.participantAlt, msg.author, msg.key?.author]
+    .map((value) => normalizePhone(jidKey(value)))
+    .some((key) => owners.has(key));
+}
+
+function ensureGroupStore(jid) {
+  if (!state.groups[jid]) state.groups[jid] = emptyStore();
+  return state.groups[jid];
+}
+
 function addListUsage() {
   const command = config.addList.command;
   return [
@@ -252,7 +281,7 @@ function addListUsage() {
   ].join('\n');
 }
 
-async function handleAddList(matched, jid, msg, name) {
+async function handleAddList(matched, jid, msg, name, store) {
   const payload = matched.rest;
   const separator = payload.indexOf('|');
   const keywordPart = separator === -1 ? '' : payload.slice(0, separator).trim();
@@ -260,7 +289,7 @@ async function handleAddList(matched, jid, msg, name) {
   const words = keywordPart.split(',').map((word) => word.trim()).filter(Boolean);
 
   if (!words.length || !answer) {
-    await reply(jid, addListUsage(), msg, name);
+    await reply(jid, addListUsage(), msg, name, {}, store.name);
     return;
   }
 
@@ -268,7 +297,7 @@ async function handleAddList(matched, jid, msg, name) {
   if (answer.toLowerCase().startsWith('file:')) {
     const file = answer.slice(5).trim();
     if (!readTextFile(file)) {
-      await reply(jid, `File tidak terbaca. Cek path-nya ya, {name} 🍿`, msg, name);
+      await reply(jid, `File tidak terbaca. Cek path-nya ya, {name} 🍿`, msg, name, {}, store.name);
       return;
     }
     entry.replyFile = file;
@@ -276,14 +305,13 @@ async function handleAddList(matched, jid, msg, name) {
     entry.reply = answer;
   }
 
-  const existing = customKeywords.findIndex((item) =>
+  const existing = store.keywords.findIndex((item) =>
     item.match.some((word) => words.some((added) => normalize(added) === normalize(word))),
   );
-  if (existing >= 0) customKeywords[existing] = entry;
-  else customKeywords.push(entry);
-  saveCustomKeywords();
+  if (existing >= 0) store.keywords[existing] = entry;
+  else store.keywords.push(entry);
 
-  const catalog = ensureCatalog();
+  const catalog = ensureCatalog(store);
   if (!catalog.some((app) => normalize(app) === normalize(words[0]))) {
     catalog.push(words[0]);
   }
@@ -294,60 +322,59 @@ async function handleAddList(matched, jid, msg, name) {
     `✅ Keyword *${words.join(', ')}* tersimpan dan masuk list, {name}! Ketik *${words[0]}* untuk keterangan 🍿 KROCOX.STORE 🧸`,
     msg,
     name,
+    {},
+    store.name,
   );
 }
 
-async function handleDeleteList(matched, jid, msg, name) {
+async function handleDeleteList(matched, jid, msg, name, store) {
   const word = normalize(matched.rest);
   if (!word) {
-    await reply(jid, `Contoh: deletelist am 🍿`, msg, name);
+    await reply(jid, `Contoh: deletelist am 🍿`, msg, name, {}, store.name);
     return;
   }
   const removedNames = new Set([word]);
-  const before = customKeywords.length;
-  for (let i = customKeywords.length - 1; i >= 0; i -= 1) {
-    if (customKeywords[i].match.some((item) => normalize(item) === word)) {
-      removedNames.add(normalize(customKeywords[i].name || customKeywords[i].match[0] || ''));
-      customKeywords.splice(i, 1);
+  const before = store.keywords.length;
+  for (let i = store.keywords.length - 1; i >= 0; i -= 1) {
+    if (store.keywords[i].match.some((item) => normalize(item) === word)) {
+      removedNames.add(normalize(store.keywords[i].name || store.keywords[i].match[0] || ''));
+      store.keywords.splice(i, 1);
     }
   }
-  saveCustomKeywords();
-  const catalog = ensureCatalog().filter((app) => !removedNames.has(normalize(app)));
-  state.catalog = catalog;
+  store.catalog = ensureCatalog(store).filter((app) => !removedNames.has(normalize(app)));
   saveState();
-  await reply(jid, `✅ ${before - customKeywords.length} keyword dihapus 🍿`, msg, name);
+  await reply(jid, `✅ ${before - store.keywords.length} keyword dihapus 🍿`, msg, name, {}, store.name);
 }
 
-async function handleRenameList(matched, jid, msg, name) {
+async function handleRenameList(matched, jid, msg, name, store) {
   const parts = matched.rest.split('|');
   const oldWord = normalize(parts[0] || '');
   const newWords = (parts[1] || '').split(',').map((word) => word.trim()).filter(Boolean);
   if (!oldWord || !newWords.length) {
-    await reply(jid, `Contoh: renamelist am | alight, alight motion 🍿`, msg, name);
+    await reply(jid, `Contoh: renamelist am | alight, alight motion 🍿`, msg, name, {}, store.name);
     return;
   }
-  const entry = customKeywords.find((item) =>
+  const entry = store.keywords.find((item) =>
     item.match.some((word) => normalize(word) === oldWord),
   );
   if (!entry) {
-    await reply(jid, `Keyword *${oldWord}* tidak ditemukan 🍿`, msg, name);
+    await reply(jid, `Keyword *${oldWord}* tidak ditemukan 🍿`, msg, name, {}, store.name);
     return;
   }
   entry.match = entry.match.map((word) => (normalize(word) === oldWord ? newWords[0] : word));
   entry.name = entry.match[0];
-  saveCustomKeywords();
-  await reply(jid, `✅ Keyword diubah jadi *${entry.match.join(', ')}* 🍿`, msg, name);
-}
-
-async function handleResetList(matched, jid, msg, name) {
-  customKeywords.length = 0;
-  saveCustomKeywords();
-  state.catalog = [];
   saveState();
-  await reply(jid, `✅ Semua keyword dan isi list dihapus 🍿`, msg, name);
+  await reply(jid, `✅ Keyword diubah jadi *${entry.match.join(', ')}* 🍿`, msg, name, {}, store.name);
 }
 
-async function handleSetList(matched, jid, msg, name) {
+async function handleResetList(matched, jid, msg, name, store) {
+  store.keywords.length = 0;
+  store.catalog = [];
+  saveState();
+  await reply(jid, `✅ Semua keyword dan isi list dihapus 🍿`, msg, name, {}, store.name);
+}
+
+async function handleSetList(matched, jid, msg, name, store) {
   if (!matched.rest) {
     await reply(
       jid,
@@ -358,41 +385,48 @@ async function handleSetList(matched, jid, msg, name) {
       ].join('\n'),
       msg,
       name,
+      {},
+      store.name,
     );
     return;
   }
   if (normalize(matched.rest) === 'reset') {
-    state.listTemplate = config.list.template;
+    store.listTemplate = config.list.template;
     saveState();
-    await reply(jid, `✅ Template list direset 🍿`, msg, name);
+    await reply(jid, `✅ Template list direset 🍿`, msg, name, {}, store.name);
     return;
   }
-  state.listTemplate = matched.rest;
+  store.listTemplate = matched.rest;
   saveState();
-  await reply(jid, `✅ Template list tersimpan. Pakai @x untuk daftar app 🍿`, msg, name);
+  await reply(jid, `✅ Template list tersimpan. Pakai @x untuk daftar app 🍿`, msg, name, {}, store.name);
 }
 
-async function handleUpdateList(matched, jid, msg, name) {
-  const fresh = loadCustomKeywords();
-  customKeywords.length = 0;
-  customKeywords.push(...fresh);
+async function handleUpdateList(matched, jid, msg, name, store) {
+  if (store === state.defaultStore) {
+    const fresh = loadCustomKeywords();
+    store.keywords.length = 0;
+    store.keywords.push(...fresh);
+    saveState();
+  }
   await reply(
     jid,
-    `✅ List diperbarui: ${getAppNames().length} app, ${customKeywords.length} keyword custom 🍿`,
+    `✅ List diperbarui: ${getAppNames(store).length} app, ${store.keywords.length} keyword custom 🍿`,
     msg,
     name,
+    {},
+    store.name,
   );
 }
 
-async function handleAddItem(matched, jid, msg, name) {
+async function handleAddItem(matched, jid, msg, name, store) {
   const item = matched.rest.trim();
   if (!item) {
-    await reply(jid, `Contoh: additem nama app 🍿`, msg, name);
+    await reply(jid, `Contoh: additem nama app 🍿`, msg, name, {}, store.name);
     return;
   }
-  const catalog = ensureCatalog();
+  const catalog = ensureCatalog(store);
   if (catalog.some((app) => normalize(app) === normalize(item))) {
-    await reply(jid, `*${item}* sudah ada di list 🍿`, msg, name);
+    await reply(jid, `*${item}* sudah ada di list 🍿`, msg, name, {}, store.name);
     return;
   }
   catalog.push(item);
@@ -402,59 +436,62 @@ async function handleAddItem(matched, jid, msg, name) {
     `✅ *${item}* ditambahkan ke list (${catalog.length} app). Ketik *list* untuk melihat 🍿`,
     msg,
     name,
+    {},
+    store.name,
   );
 }
 
-async function handleDeleteItem(matched, jid, msg, name) {
+async function handleDeleteItem(matched, jid, msg, name, store) {
   const item = normalize(matched.rest);
   if (!item) {
-    await reply(jid, `Contoh: deleteitem nama app 🍿`, msg, name);
+    await reply(jid, `Contoh: deleteitem nama app 🍿`, msg, name, {}, store.name);
     return;
   }
-  const catalog = ensureCatalog();
+  const catalog = ensureCatalog(store);
   const index = catalog.findIndex((app) => normalize(app) === item);
   if (index === -1) {
-    await reply(jid, `*${matched.rest.trim()}* tidak ditemukan di list 🍿`, msg, name);
+    await reply(jid, `*${matched.rest.trim()}* tidak ditemukan di list 🍿`, msg, name, {}, store.name);
     return;
   }
   const [removed] = catalog.splice(index, 1);
-  saveState();
   const removedKey = normalize(removed);
-  for (let i = customKeywords.length - 1; i >= 0; i -= 1) {
-    if (customKeywords[i].match.some((item) => normalize(item) === removedKey)) {
-      customKeywords.splice(i, 1);
+  for (let i = store.keywords.length - 1; i >= 0; i -= 1) {
+    if (store.keywords[i].match.some((item) => normalize(item) === removedKey)) {
+      store.keywords.splice(i, 1);
     }
   }
-  saveCustomKeywords();
+  saveState();
   await reply(
     jid,
     `✅ *${removed}* dihapus dari list dan keyword-nya (${catalog.length} app) 🍿`,
     msg,
     name,
+    {},
+    store.name,
   );
 }
 
-async function handleRenameItem(matched, jid, msg, name) {
+async function handleRenameItem(matched, jid, msg, name, store) {
   const parts = matched.rest.split('|');
   const oldItem = normalize(parts[0] || '');
   const newItem = (parts[1] || '').trim();
   if (!oldItem || !newItem) {
-    await reply(jid, `Contoh: renameitem nama lama | nama baru 🍿`, msg, name);
+    await reply(jid, `Contoh: renameitem nama lama | nama baru 🍿`, msg, name, {}, store.name);
     return;
   }
-  const catalog = ensureCatalog();
+  const catalog = ensureCatalog(store);
   const index = catalog.findIndex((app) => normalize(app) === oldItem);
   if (index === -1) {
-    await reply(jid, `*${parts[0].trim()}* tidak ditemukan di list 🍿`, msg, name);
+    await reply(jid, `*${parts[0].trim()}* tidak ditemukan di list 🍿`, msg, name, {}, store.name);
     return;
   }
   if (catalog.some((app, i) => i !== index && normalize(app) === normalize(newItem))) {
-    await reply(jid, `*${newItem}* sudah ada di list 🍿`, msg, name);
+    await reply(jid, `*${newItem}* sudah ada di list 🍿`, msg, name, {}, store.name);
     return;
   }
   catalog[index] = newItem;
   saveState();
-  await reply(jid, `✅ List diubah: *${newItem}* (${catalog.length} app) 🍿`, msg, name);
+  await reply(jid, `✅ List diubah: *${newItem}* (${catalog.length} app) 🍿`, msg, name, {}, store.name);
 }
 
 async function groupSubject(jid) {
@@ -478,10 +515,10 @@ function receiptTarget(msg, jid) {
   );
 }
 
-function renderReceipt(kind, status, note, jid, msg, groupName) {
+function renderReceipt(kind, status, note, jid, msg, groupName, store) {
   const date = new Date();
-  return state[kind].template
-    .replaceAll('@status', status || state[kind].status)
+  return store[kind].template
+    .replaceAll('@status', status || store[kind].status)
     .replaceAll('@time', formatListTime(date))
     .replaceAll('@tanggal', formatListDate(date))
     .replaceAll('@date', formatListDate(date))
@@ -490,11 +527,11 @@ function renderReceipt(kind, status, note, jid, msg, groupName) {
     .replaceAll('@sender', `@${jidKey(receiptTarget(msg, jid))}`);
 }
 
-async function sendReceipt(kind, status, note, jid, msg, name) {
+async function sendReceipt(kind, status, note, jid, msg, name, store) {
   const groupName = await groupSubject(jid);
-  await reply(jid, renderReceipt(kind, status, note, jid, msg, groupName), msg, name, {
+  await reply(jid, renderReceipt(kind, status, note, jid, msg, groupName, store), msg, name, {
     mentions: [receiptTarget(msg, jid)],
-  });
+  }, store.name);
 }
 
 function receiptUsage(kind) {
@@ -518,28 +555,144 @@ function receiptUsage(kind) {
   ].join('\n');
 }
 
-async function handleSetTemplate(matched, kind, jid, msg, name) {
+async function handleSetTemplate(matched, kind, jid, msg, name, store) {
   const rest = matched.rest;
   if (!rest) {
-    await reply(jid, receiptUsage(kind), msg, name);
+    await reply(jid, receiptUsage(kind), msg, name, {}, store.name);
     return;
   }
   const sub = matchCommand(rest, ['status', 'template']);
   if (sub && sub.rest) {
-    state[kind][sub.command] = sub.rest;
+    store[kind][sub.command] = sub.rest;
     saveState();
-    await reply(jid, `✅ ${sub.command} ${kind} tersimpan: *${sub.rest}* 🍿`, msg, name);
+    await reply(jid, `✅ ${sub.command} ${kind} tersimpan: *${sub.rest}* 🍿`, msg, name, {}, store.name);
     return;
   }
   const status = rest.split(/\s+/)[0];
-  await sendReceipt(kind, status, rest.slice(status.length).trim(), jid, msg, name);
+  await sendReceipt(kind, status, rest.slice(status.length).trim(), jid, msg, name, store);
 }
 
-async function handleDone(matched, kind, jid, msg, name) {
-  await sendReceipt(kind, state[kind].status, matched.rest, jid, msg, name);
+async function handleDone(matched, kind, jid, msg, name, store) {
+  await sendReceipt(kind, store[kind].status, matched.rest, jid, msg, name, store);
 }
 
-async function handleCommands(text, jid, msg, name) {
+async function handleSetStore(matched, jid, msg, name, store) {
+  const source = state.defaultStore;
+  store.name = source.name;
+  store.catalog = [...source.catalog];
+  store.keywords = JSON.parse(JSON.stringify(source.keywords));
+  store.listTemplate = source.listTemplate;
+  store.done = { ...source.done };
+  store.proses = { ...source.proses };
+  store.active = true;
+  saveState();
+  await reply(
+    jid,
+    `✅ Grup ini sekarang memakai data *${store.name}* (${store.catalog.length} app) 🍿`,
+    msg,
+    name,
+    {},
+    store.name,
+  );
+}
+
+async function handleSetName(matched, jid, msg, name, store) {
+  const storeName = matched.rest.trim();
+  if (!storeName) {
+    await reply(jid, `Contoh: setname Nama Toko 🍿`, msg, name, {}, store.name);
+    return;
+  }
+  store.name = storeName;
+  saveState();
+  await reply(jid, `✅ Nama toko grup ini: *${storeName}* 🍿`, msg, name, {}, store.name);
+}
+
+function expiryText(store) {
+  if (!store.expiresAt) return `Masa sewa *${store.name}* tanpa batas 🍿`;
+  const days = Math.max(0, Math.ceil((store.expiresAt - Date.now()) / 86400000));
+  return `Sisa masa sewa *${store.name}*: ${days} hari (berakhir ${formatListDate(new Date(store.expiresAt))}) 🍿`;
+}
+
+async function handleCekExpiry(matched, jid, msg, name, store) {
+  await reply(jid, expiryText(store), msg, name, {}, store.name);
+}
+
+async function handleAcc(text, jid, msg, name) {
+  if (normalize(text) !== 'acc') return false;
+  if (!jid.endsWith('@g.us')) return false;
+  if (!isOwner(msg)) return true;
+  const store = ensureGroupStore(jid);
+  store.active = true;
+  saveState();
+  await reply(jid, `✅ Grup diaktifkan untuk *${store.name}*. Silakan atur list dan keyword-nya 🍿`, msg, name, {}, store.name);
+  return true;
+}
+
+async function handleSetExpiry(text, jid, msg, name) {
+  const matched = matchCommand(text, config.commands.setExpiry);
+  if (!matched) return false;
+  if (!jid.endsWith('@g.us')) return false;
+  if (!isOwner(msg)) return true;
+  const store = ensureGroupStore(jid);
+  const rest = matched.rest.trim().toLowerCase();
+  if (rest === 'off' || rest === 'nonaktif' || rest === '0') {
+    store.expiresAt = null;
+    store.expiredNotified = false;
+    saveState();
+    await reply(jid, `✅ Masa sewa *${store.name}* tanpa batas 🍿`, msg, name, {}, store.name);
+    return true;
+  }
+  const days = Number.parseInt(rest, 10);
+  if (!Number.isInteger(days) || days <= 0 || String(days) !== rest) {
+    await reply(jid, `Contoh: setexpiry 30 atau setexpiry off 🍿`, msg, name, {}, store.name);
+    return true;
+  }
+  const now = Date.now();
+  const base = store.expiresAt && store.expiresAt > now ? store.expiresAt : now;
+  store.expiresAt = base + days * 86400000;
+  store.expiredNotified = false;
+  store.lastReminded = '';
+  saveState();
+  await reply(jid, expiryText(store), msg, name, {}, store.name);
+  return true;
+}
+
+async function sweepExpiredGroups() {
+  if (!sock) return;
+  const now = Date.now();
+  const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: config.list.timeZone });
+  for (const [jid, store] of Object.entries(state.groups || {})) {
+    if (!store.active || !store.expiresAt) continue;
+    if (now >= store.expiresAt) {
+      if (!store.expiredNotified) {
+        store.expiredNotified = true;
+        saveState();
+        try {
+          await reply(jid, `⏰ Masa sewa *${store.name}* habis. Terima kasih sudah menyewa 🍿`, null, '');
+        } catch {}
+        try {
+          await sock.groupLeave(jid);
+        } catch {}
+      }
+      continue;
+    }
+    const daysLeft = Math.ceil((store.expiresAt - now) / 86400000);
+    if (daysLeft <= 3 && store.lastReminded !== todayKey) {
+      store.lastReminded = todayKey;
+      saveState();
+      try {
+        await reply(
+          jid,
+          `⏰ Sisa masa sewa *${store.name}* ${daysLeft} hari lagi (berakhir ${formatListDate(new Date(store.expiresAt))}). Perbarui ke pemilik bot ya 🍿`,
+          null,
+          '',
+        );
+      } catch {}
+    }
+  }
+}
+
+async function handleCommands(text, jid, msg, name, store) {
   const commands = config.commands;
   const routes = [
     [commands.addList, handleAddList],
@@ -551,19 +704,22 @@ async function handleCommands(text, jid, msg, name) {
     [commands.addItem, handleAddItem],
     [commands.deleteItem, handleDeleteItem],
     [commands.renameItem, handleRenameItem],
-    [commands.setDone, (matched, j, m, n) => handleSetTemplate(matched, 'done', j, m, n)],
-    [commands.setProses, (matched, j, m, n) => handleSetTemplate(matched, 'proses', j, m, n)],
-    [commands.done, (matched, j, m, n) => handleDone(matched, 'done', j, m, n)],
-    [commands.proses, (matched, j, m, n) => handleDone(matched, 'proses', j, m, n)],
+    [commands.setStore, handleSetStore],
+    [commands.setName, handleSetName],
+    [commands.cekExpiry, handleCekExpiry],
+    [commands.setDone, (matched, j, m, n, s) => handleSetTemplate(matched, 'done', j, m, n, s)],
+    [commands.setProses, (matched, j, m, n, s) => handleSetTemplate(matched, 'proses', j, m, n, s)],
+    [commands.done, (matched, j, m, n, s) => handleDone(matched, 'done', j, m, n, s)],
+    [commands.proses, (matched, j, m, n, s) => handleDone(matched, 'proses', j, m, n, s)],
   ];
   for (const [names, handler] of routes) {
     const matched = matchCommand(text, names);
     if (!matched) continue;
     if (!(await isGroupAdmin(jid, msg))) {
-      await reply(jid, `Maaf {name}, perintah *${matched.command}* hanya untuk admin grup 🍿`, msg, name);
+      await reply(jid, `Maaf {name}, perintah *${matched.command}* hanya untuk admin grup 🍿`, msg, name, {}, store.name);
       return true;
     }
-    await handler(matched, jid, msg, name);
+    await handler(matched, jid, msg, name, store);
     return true;
   }
   return false;
@@ -673,15 +829,15 @@ async function handleKick(text, jid, msg, name) {
   return true;
 }
 
-function ensureCatalog() {
-  if (!Array.isArray(state.catalog)) {
-    state.catalog = [];
+function ensureCatalog(store) {
+  if (!Array.isArray(store.catalog)) {
+    store.catalog = [];
   }
-  return state.catalog;
+  return store.catalog;
 }
 
-function getAppNames() {
-  return Array.isArray(state.catalog) ? [...state.catalog] : [];
+function getAppNames(store) {
+  return Array.isArray(store.catalog) ? [...store.catalog] : [];
 }
 
 function matchesApp(value, app) {
@@ -731,13 +887,13 @@ function greetingFor(date) {
   return 'malam';
 }
 
-function renderList(senderName, groupName) {
+function renderList(senderName, groupName, store) {
   const date = new Date();
-  const apps = [...getAppNames()].sort((a, b) => normalize(a).localeCompare(normalize(b)));
+  const apps = [...getAppNames(store)].sort((a, b) => normalize(a).localeCompare(normalize(b)));
   const title = (readListFile().split('\n')[0] || config.storeName)
     .replace(/[「」]/g, '')
     .trim();
-  const rendered = state.listTemplate
+  const rendered = store.listTemplate
     .replaceAll('@x', apps.map((app, index) => `${index + 1}. ${app}`).join('\n'))
     .replaceAll('@name', senderName)
     .replaceAll('@date', formatListDate(date))
@@ -754,7 +910,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function reply(jid, text, quoted, name, options = {}) {
+async function reply(jid, text, quoted, name, options = {}, storeName) {
   const now = Date.now();
   const last = lastReplyAt.get(jid) || 0;
   const delay = Math.max(
@@ -763,7 +919,7 @@ async function reply(jid, text, quoted, name, options = {}) {
   );
   if (delay > 0) await sleep(delay);
 
-  const finalText = format(typeof text === 'function' ? text() : text, name);
+  const finalText = format(typeof text === 'function' ? text() : text, name, storeName);
   await sock.sendMessage(jid, { text: finalText, ...options }, quoted ? { quoted } : {});
   lastReplyAt.set(jid, Date.now());
   logEntry('out', jid, name, finalText);
@@ -784,41 +940,70 @@ async function handleMessage(msg) {
   const value = normalize(text);
   logEntry('in', jid, name, text);
 
+  if (await handleAcc(text, jid, msg, name)) return;
+  if (await handleSetExpiry(text, jid, msg, name)) return;
+
+  const isGroup = jid.endsWith('@g.us');
+  if (isGroup) {
+    const existing = state.groups[jid];
+    const setupMatch = matchCommand(text, config.commands.setStore);
+    if (!existing?.active && !setupMatch) return;
+    if (existing?.expiresAt && Date.now() >= existing.expiresAt) {
+      if (!existing.expiredNotified) {
+        existing.expiredNotified = true;
+        saveState();
+        await reply(
+          jid,
+          `⏰ Masa sewa *${existing.name}* habis. Terima kasih sudah menyewa 🍿`,
+          null,
+          '',
+          {},
+          existing.name,
+        );
+        try {
+          await sock.groupLeave(jid);
+        } catch {}
+      }
+      return;
+    }
+  }
+  const store = isGroup ? ensureGroupStore(jid) : state.defaultStore;
+
   if (await handleGroupToggle(text, jid, msg, name)) return;
   if (await handleKick(text, jid, msg, name)) return;
-  if (await handleCommands(text, jid, msg, name)) return;
+  if (await handleCommands(text, jid, msg, name, store)) return;
 
   if (matches(value, [config.list.keyword])) {
     const groupName = await groupSubject(jid);
-    await reply(jid, () => renderList(senderName, groupName), msg, name);
+    await reply(jid, () => renderList(senderName, groupName, store), msg, name, {}, store.name);
     return;
   }
 
-  const keyword = [...config.keywords, ...customKeywords].find((item) =>
+  const keyword = [...config.keywords, ...(store.keywords || [])].find((item) =>
     item.match.some((word) => matchesKeyword(value, word)),
   );
   if (keyword) {
     const answer = keyword.replyFile ? readTextFile(keyword.replyFile) : keyword.reply;
     if (answer) {
-      await reply(jid, answer, msg, name);
+      await reply(jid, answer, msg, name, {}, store.name);
       return;
     }
   }
 
-  const app = getAppNames().find((item) => matchesApp(value, item));
+  const app = getAppNames(store).find((item) => matchesApp(value, item));
   if (app) {
-    await reply(jid, config.list.replyPerApp.replaceAll('{app}', app), msg, name);
+    await reply(jid, config.list.replyPerApp.replaceAll('{app}', app), msg, name, {}, store.name);
     return;
   }
 
-  const suggestion = closestKeyword(value);
+  const suggestion = closestKeyword(value, store);
   if (suggestion) {
-    await reply(jid, `Maksudmu *${suggestion}*? 🍿`, msg, name);
+    await reply(jid, `Maksudmu *${suggestion}*? 🍿`, msg, name, {}, store.name);
     return;
   }
 
   if (config.autoReplyAll.enabled) {
-    await reply(jid, config.autoReplyAll.reply, msg, name);
+    await reply(jid, config.autoReplyAll.reply, msg, name, {}, store.name);
   }
 }
 
@@ -941,5 +1126,12 @@ const httpServer = http.createServer((req, res) => {
   res.end(JSON.stringify({ ok: true, connected: isConnected }));
 });
 httpServer.listen(PORT, () => console.log(`[HTTP] Listen di port ${PORT}`));
+
+setTimeout(() => {
+  sweepExpiredGroups().catch(() => {});
+}, 60000);
+setInterval(() => {
+  sweepExpiredGroups().catch(() => {});
+}, 3600000);
 
 startBot();
