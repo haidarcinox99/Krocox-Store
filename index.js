@@ -145,6 +145,7 @@ function emptyStore() {
     expiresAt: null,
     expiredNotified: false,
     lastReminded: '',
+    restoredLegacy: false,
   };
 }
 
@@ -190,6 +191,54 @@ function saveState() {
 }
 
 if (catalogWiped) saveState();
+
+function legacySnapshot() {
+  const keywords = [];
+  const customs = loadCustomKeywords();
+  const hasAm = customs.some((item) =>
+    (item.match || []).some((word) => ['am', 'alight motion', 'alight'].includes(normalize(word))),
+  );
+  if (!hasAm) {
+    keywords.push({
+      name: 'alight motion',
+      match: ['am', 'alight motion', 'alight'],
+      replyFile: 'data/──〔 ALIGHT MOTION 〕──.txt',
+    });
+  }
+  keywords.push(...customs);
+  return {
+    name: config.storeName,
+    catalog: parseAppNames(readListFile()),
+    keywords,
+    listTemplate: config.list.template,
+    done: { ...config.receipt.done },
+    proses: { ...config.receipt.proses },
+  };
+}
+
+function restoreLegacyGroups() {
+  let changed = false;
+  for (const jid of config.legacyGroupJids || []) {
+    const store = ensureGroupStore(jid);
+    if (store.restoredLegacy) continue;
+    const snapshot = legacySnapshot();
+    store.name = snapshot.name;
+    store.catalog = snapshot.catalog;
+    store.keywords = snapshot.keywords;
+    store.listTemplate = snapshot.listTemplate;
+    store.done = snapshot.done;
+    store.proses = snapshot.proses;
+    store.active = true;
+    store.expiresAt = null;
+    store.expiredNotified = false;
+    store.lastReminded = '';
+    store.restoredLegacy = true;
+    changed = true;
+  }
+  if (changed) saveState();
+}
+
+restoreLegacyGroups();
 
 
 function readListFile() {
@@ -657,6 +706,15 @@ async function handleSetExpiry(text, jid, msg, name) {
   return true;
 }
 
+async function handleIdGrup(text, jid, msg, name) {
+  if (normalize(text) !== 'idgrup') return false;
+  if (!jid.endsWith('@g.us')) return false;
+  if (!isOwner(msg)) return true;
+  const subject = await groupSubject(jid);
+  await reply(jid, `Nama grup: ${subject}\nJID: ${jid}`, msg, name);
+  return true;
+}
+
 async function sweepExpiredGroups() {
   if (!sock) return;
   const now = Date.now();
@@ -829,6 +887,15 @@ async function handleKick(text, jid, msg, name) {
   return true;
 }
 
+function parseAppNames(text) {
+  return String(text)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(config.list.appPrefix))
+    .map((line) => line.slice(config.list.appPrefix.length).trim())
+    .filter(Boolean);
+}
+
 function ensureCatalog(store) {
   if (!Array.isArray(store.catalog)) {
     store.catalog = [];
@@ -937,7 +1004,9 @@ async function handleMessage(msg) {
 
   if (msg.key?.fromMe) {
     const ownerCommand =
-      normalize(text) === 'acc' || matchCommand(text, config.commands.setDurasi);
+      normalize(text) === 'acc' ||
+      normalize(text) === 'idgrup' ||
+      matchCommand(text, config.commands.setDurasi);
     if (!ownerCommand || !isOwner(msg)) return;
   }
 
@@ -947,6 +1016,7 @@ async function handleMessage(msg) {
   logEntry('in', jid, name, text);
 
   if (await handleAcc(text, jid, msg, name)) return;
+  if (await handleIdGrup(text, jid, msg, name)) return;
   if (await handleSetExpiry(text, jid, msg, name)) return;
 
   const isGroup = jid.endsWith('@g.us');

@@ -1,6 +1,7 @@
 export const config = {
   storeName: 'KROCOX.STORE',
   ownerNumbers: [],
+  legacyGroupJids: ['120363430285845585@g.us'],
 
   replyInGroups: true,
   typingDelayMs: 700,
